@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from chatbot import get_chatbot_state, stream_chatbot
+from chatbot import get_chatbot_state,run_chatbot 
 from langchain_core.messages import HumanMessage
 from fastapi.middleware.cors import CORSMiddleware
 from auth import create_user, verify_user
@@ -74,35 +74,33 @@ async def upload_pdf(file: UploadFile = File(...)):
     except Exception as e:
         return {"error": str(e)}
 
+from fastapi.responses import JSONResponse
+from langchain_core.messages import HumanMessage
+
 @app.post("/chat")
 async def chat(req: ChatRequest):
+    try:
+        result = run_chatbot(
+            {"messages": [HumanMessage(content=req.message)]},
+            config={"configurable": {"thread_id": req.thread_id}}
+        )
 
-    def generate():
-        try:
-            for chunk, metadata in stream_chatbot(
-                {"messages": [HumanMessage(content=req.message)]},
-                config={"configurable": {"thread_id": req.thread_id}},
-                thread_id=req.thread_id,
-            ):
-                token = getattr(chunk, "content", "")
-                if token:
-                    # ✅ Plain streaming (Render-friendly)
-                    yield token
+        answer = result["messages"][-1].content
 
-        except Exception as exc:
-            yield f"\n[ERROR]: {str(exc)}"
+        if isinstance(answer, list):
+            answer = "".join(
+                block.get("text", "")
+                for block in answer
+                if isinstance(block, dict)
+            )
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/plain",  # ✅ FIXED
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-        },
-    )
+        return JSONResponse({"response": answer})
 
-
-# ===== OTHER ROUTES (UNCHANGED) =====
+    except Exception as exc:
+        return JSONResponse(
+            {"error": str(exc)},
+            status_code=500
+        )
 
 @app.post("/signup")
 def signup(req: AuthRequest):

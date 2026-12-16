@@ -1,13 +1,13 @@
 import json
 import uuid
-
+import hashlib
 import requests
 import streamlit as st
 
 
 # CONFIG
-BACKEND_URL = "https://nexchat-backend-6j4o.onrender.com"
-# BACKEND_URL = "http://localhost:8000"
+# BACKEND_URL = "https://nexchat-backend-6j4o.onrender.com"
+BACKEND_URL = "http://localhost:8000"
 
 
 # UTILS
@@ -190,6 +190,11 @@ if st.sidebar.button("New Chat", use_container_width=True):
 
 st.sidebar.markdown("### 📄 Upload PDF")
 
+
+# PDF UPLOAD
+if "uploaded_pdf_hash" not in st.session_state:
+    st.session_state["uploaded_pdf_hash"] = None
+
 uploaded_file = st.sidebar.file_uploader(
     "Upload a PDF",
     type=["pdf"],
@@ -197,25 +202,40 @@ uploaded_file = st.sidebar.file_uploader(
 )
 
 if uploaded_file:
-    with st.sidebar.spinner("Processing PDF..."):
-        files = {
-            "file": (uploaded_file.name, uploaded_file.getvalue(), "application/pdf")
-        }
+    pdf_bytes = uploaded_file.getvalue()
+    current_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
-        try:
-            res = requests.post(
-                f"{BACKEND_URL}/upload-pdf",
-                files=files,
-                timeout=60
-            )
+    # Upload only if this is a new or changed PDF
+    if current_hash != st.session_state["uploaded_pdf_hash"]:
 
-            if res.status_code == 200:
-                st.sidebar.success("✅ PDF ready for chat")
-            else:
-                st.sidebar.error("❌ Upload failed")
+        with st.sidebar.spinner("Processing PDF..."):
+            files = {
+                "file": (
+                    uploaded_file.name,
+                    pdf_bytes,
+                    "application/pdf"
+                )
+            }
 
-        except Exception as e:
-            st.sidebar.error(f"Error: {e}")
+            try:
+                res = requests.post(
+                    f"{BACKEND_URL}/upload-pdf",
+                    files=files,
+                    timeout=120
+                )
+
+                if res.status_code == 200:
+                    st.session_state["uploaded_pdf_hash"] = current_hash
+                    st.sidebar.success("✅ PDF ready for chat")
+                else:
+                    st.sidebar.error("❌ Upload failed")
+                    st.error(res.text)
+
+            except Exception as e:
+                st.sidebar.error(f"PDF upload error: {e}")
+
+    else:
+        st.sidebar.success("✅ PDF ready for chat")
 
 # CHAT LIST
 st.sidebar.header("My Conversations")
@@ -298,60 +318,66 @@ if user_input:
         title = make_chat_title(user_input)
         set_local_thread_title(st.session_state["thread_id"], title)
 
-
         if st.session_state["user"]:
             try:
                 requests.post(
                     f"{BACKEND_URL}/create-chat",
-                    json={"thread_id": st.session_state["thread_id"], "user_id": st.session_state["user"]},
-                    timeout=30,
+                    json={
+                        "thread_id": st.session_state["thread_id"],
+                        "user_id": st.session_state["user"]
+                    },
+                    timeout=30
                 )
                 requests.post(
                     f"{BACKEND_URL}/update-title",
-                    json={"thread_id": st.session_state["thread_id"], "title": title},
-                    timeout=30,
+                    json={
+                        "thread_id": st.session_state["thread_id"],
+                        "title": title
+                    },
+                    timeout=30
                 )
             except Exception:
                 pass
 
-    st.session_state["message_history"].append({"role": "user", "content": user_input})
+    st.session_state["message_history"].append({
+        "role": "user",
+        "content": user_input
+    })
     save_local_history(st.session_state["thread_id"])
 
-    
-
+    # Assistant response - only runs after user submits
     with st.chat_message("assistant"):
-        ai_message = ""
         placeholder = st.empty()
         placeholder.markdown("⠋ _Thinking..._")
 
         try:
-            with requests.post(
+            response = requests.post(
                 f"{BACKEND_URL}/chat",
-                json={"message": user_input, "thread_id": st.session_state["thread_id"]},
-                stream=True,
-                timeout=60,
-            ) as response:
-                if response.status_code == 200:
-                    for chunk in response.iter_content(chunk_size=1024):
-                        if not chunk:
-                            continue
+                json={
+                    "message": user_input,
+                    "thread_id": st.session_state["thread_id"]
+                },
+                timeout=120
+            )
 
-                        decoded = chunk.decode("utf-8")
-                        ai_message += decoded
-                        placeholder.markdown(ai_message + "▌")
+            if response.status_code == 200:
+                ai_message = response.json()["response"]
+                placeholder.markdown(ai_message)
+            else:
+                ai_message = "Backend error"
+                placeholder.markdown(
+                    f"❌ API Error: {response.status_code}"
+                )
+                st.error(response.text)
 
-                    if ai_message:
-                        placeholder.markdown(ai_message)
-                    else:
-                        placeholder.markdown("❌ No response received")
-                        ai_message = "No response received"
-                else:
-                    placeholder.markdown(f"❌ API Error: {response.status_code}")
-                    st.error(response.text)
-                    ai_message = "Backend error"
         except Exception as e:
+            ai_message = "Request failed"
             placeholder.markdown("❌ Something went wrong")
-            st.error(f"Stream error: {e}")
-            ai_message = "Stream error"
-    st.session_state["message_history"].append({"role": "assistant", "content": ai_message})
+            st.error(f"Chat error: {e}")
+
+    st.session_state["message_history"].append({
+        "role": "assistant",
+        "content": ai_message
+    })
+
     save_local_history(st.session_state["thread_id"])
